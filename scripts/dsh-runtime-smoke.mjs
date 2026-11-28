@@ -155,7 +155,8 @@ function summarizeMockRequestBody(body) {
 }
 
 async function main() {
-  assert.ok(dshHome.length > 1 && dshHome !== path.parse(dshHome).root, 'DSH_HOME must be an isolated directory')
+  assert.ok(process.env.DSH_HOME, 'DSH_HOME must be set to an isolated directory')
+  assert.ok(dshHome.length > 1 && dshHome !== path.parse(dshHome).root, 'DSH_HOME must not be a filesystem root')
   assert.ok(mockModule, 'DSH_MOCK_SERVER_MODULE is required')
   await fs.mkdir(reportDir, { recursive: true })
 
