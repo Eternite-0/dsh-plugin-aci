@@ -1,0 +1,6 @@
+node_modules/
+coverage/
+.aci-store/
+*.tgz
+*.tsbuildinfo
+.DS_Store

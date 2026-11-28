@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Inspect the published tarball
+        run: npm pack --dry-run
+
+      - name: Verify the built plugin links every named import
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const specs = new Map();
+            for (const file of fs.readdirSync("dist").filter((f) => f.endsWith(".js"))) {
+              const source = fs.readFileSync(path.join("dist", file), "utf8");
+              for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["\x27]([^"\x27]+)["\x27]/g)) {
+                const names = match[1].split(",").map((s) => s.trim()).filter(Boolean)
+                  .map((s) => s.split(/\s+as\s+/)[1] ?? s);
+                if (!specs.has(match[2])) specs.set(match[2], new Set());
+                for (const name of names) specs.get(match[2]).add(name);
+              }
+            }
+            const missing = [];
+            for (const [spec, names] of specs) {
+              if (spec.startsWith(".") || spec.startsWith("node:")) continue;
+              const module = await import(spec);
+              for (const name of names) if (!(name in module)) missing.push(`${spec} -> ${name}`);
+            }
+            if (missing.length > 0) {
+              console.error("missing named exports:\n" + missing.join("\n"));
+              process.exit(1);
+            }
+            console.log("all named imports resolve");
+          '
