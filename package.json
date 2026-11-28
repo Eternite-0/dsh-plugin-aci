@@ -111,6 +111,7 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:dsh-runtime": "node scripts/dsh-runtime-smoke.mjs",
     "prepack": "npm run build"
   }
 }

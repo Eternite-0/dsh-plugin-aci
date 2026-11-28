@@ -1,0 +1,132 @@
+name: DSH Runtime Integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'presets/**'
+      - 'cordis.patch.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'test/**'
+      - 'scripts/dsh-runtime-smoke.mjs'
+      - 'docs/dsh-runtime-integration.md'
+      - '.github/workflows/dsh-runtime-integration.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'presets/**'
+      - 'cordis.patch.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'test/**'
+      - 'scripts/dsh-runtime-smoke.mjs'
+      - 'docs/dsh-runtime-integration.md'
+      - '.github/workflows/dsh-runtime-integration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-runtime-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dsh-runtime:
+    name: DSH Headless / ACI Runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DSH_VERSION: 0.2.3-alpha.3
+
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js (required by current DSH)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: npm
+
+      - name: Install plugin development dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build the plugin package
+        run: npm run build
+
+      - name: Pack the exact artifact that will be installed into DSH
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/aci-pack"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/aci-pack" --json > "$RUNNER_TEMP/aci-pack.json"
+          TARBALL_NAME="$(node -p "require('$RUNNER_TEMP/aci-pack.json')[0].filename")"
+          echo "ACI_TARBALL=$RUNNER_TEMP/aci-pack/$TARBALL_NAME" >> "$GITHUB_ENV"
+
+      - name: Initialize isolated DSH home and report directories
+        run: |
+          echo "DSH_HOME=$RUNNER_TEMP/dsh-aci-home" >> "$GITHUB_ENV"
+          echo "DSH_REPORT_DIR=$RUNNER_TEMP/dsh-aci-report" >> "$GITHUB_ENV"
+
+      - name: Install DSH package manager and CLI
+        run: |
+          npm install --global --no-audit --no-fund pnpm@11.28.5
+          npm install --global --no-audit --no-fund "@deepseek-ai/dsh@${DSH_VERSION}"
+          node --version
+          pnpm --version
+          dsh --version | tee "$RUNNER_TEMP/dsh-version.txt"
+
+      - name: Install DSH's deterministic LLM mock server
+        run: |
+          mkdir -p "$RUNNER_TEMP/dsh-test-support"
+          npm install --prefix "$RUNNER_TEMP/dsh-test-support" --no-audit --no-fund \
+            "@deepseek-ai/dsh-llm-mock-server@${DSH_VERSION}"
+          test -f "$RUNNER_TEMP/dsh-test-support/node_modules/@deepseek-ai/dsh-llm-mock-server/lib/index.js"
+
+      - name: Install the built ACI tarball into a fresh DSH Headless profile
+        run: |
+          rm -rf "$DSH_HOME"
+          mkdir -p "$DSH_HOME"
+          dsh plugin --profile headless add "$ACI_TARBALL"
+          pnpm --dir "$DSH_HOME/profiles/headless" exec dsh-aci use-preset standard-aci \
+            --profile headless --dsh-home "$DSH_HOME"
+
+      - name: Verify the composed DSH profile contains ACI host and preset entries
+        shell: bash
+        run: |
+          dsh --profile headless --dump-config > "$RUNNER_TEMP/dsh-composed-config.yml"
+          grep -q 'aci-governance' "$RUNNER_TEMP/dsh-composed-config.yml"
+          grep -q 'preset-standard-aci' "$RUNNER_TEMP/dsh-composed-config.yml"
+          grep -q 'standard-aci' "$RUNNER_TEMP/dsh-composed-config.yml"
+
+      - name: Run real DSH headless sessions against the local scripted model
+        env:
+          DSH_MOCK_SERVER_MODULE: ${{ runner.temp }}/dsh-test-support/node_modules/@deepseek-ai/dsh-llm-mock-server/lib/index.js
+          DSH_VERSION: ${{ env.DSH_VERSION }}
+          DSH_REPORT_DIR: ${{ env.DSH_REPORT_DIR }}
+        run: npm run test:dsh-runtime
+
+      - name: Add integration summary to the workflow run
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$DSH_REPORT_DIR/summary.md" ]; then
+            cat "$DSH_REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload runtime evidence and composed profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-aci-runtime-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/dsh-version.txt
+            ${{ runner.temp }}/dsh-composed-config.yml
+            ${{ runner.temp }}/dsh-aci-report/**
+            ${{ runner.temp }}/dsh-aci-home/profiles/headless/cordis.patch.yml
+            ${{ runner.temp }}/dsh-aci-home/profiles/headless/package.json
+          if-no-files-found: warn
+          retention-days: 14

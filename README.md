@@ -246,6 +246,8 @@ Configure `aci-governance` (or `aci-compaction`) in your profile's `cordis.patch
 
 ### Verification & Development Commands
 
+The [DSH Runtime Integration](.github/workflows/dsh-runtime-integration.yml) workflow installs the built tarball into a real Headless profile and tests admission, duplicate suppression, and `aci_expand` recovery with DSH's deterministic local mock server. It does **not** measure real-model task success or provider KV-cache hit rates; see [the integration guide](docs/dsh-runtime-integration.md).
+
 ```bash
 # Type-check all source, test, and build config files (strict TypeScript)
 npm run typecheck
@@ -258,6 +260,9 @@ npm run build
 
 # Smoke-test built-in CLI helper
 node ./dist/cli.js --help
+
+# Run the real DSH Headless runtime integration (see docs/dsh-runtime-integration.md)
+npm run test:dsh-runtime
 ```
 
 ---
