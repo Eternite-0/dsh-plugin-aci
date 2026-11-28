@@ -132,12 +132,16 @@ describe('package.json & L3.5_DSH_BUNDLE_REQUIRED manifest compliance', () => {
       semver.satisfies('0.2.3-alpha.2', pkg.engines!.dsh!, { includePrerelease: true }),
     ).toBe(true)
     expect(
+      semver.satisfies('0.2.3-alpha.3', pkg.engines!.dsh!, { includePrerelease: true }),
+    ).toBe(true)
+    expect(
       semver.satisfies('0.3.0', pkg.engines!.dsh!, { includePrerelease: true }),
     ).toBe(false)
 
     // Official DSH app-boot compatibility gate returns undefined when compatible
     expect(evaluatePluginCompatibility(pkg, {}, '0.2.2-rc.5')).toBeUndefined()
     expect(evaluatePluginCompatibility(pkg, {}, '0.2.3-alpha.2')).toBeUndefined()
+    expect(evaluatePluginCompatibility(pkg, {}, '0.2.3-alpha.3')).toBeUndefined()
     expect(evaluatePluginCompatibility(pkg, {}, '0.3.0')).toMatchObject({
       name: 'dsh-plugin-aci',
       requirements: { 'engines.dsh': '>=0.2.0 <0.3.0' },
@@ -173,6 +177,10 @@ describe('package.json & L3.5_DSH_BUNDLE_REQUIRED manifest compliance', () => {
           semver.satisfies('0.2.3-alpha.2', peerRange, { includePrerelease: true }),
           `${peerName} range "${peerRange}" must accept 0.2.3-alpha.2`,
         ).toBe(true)
+        expect(
+          semver.satisfies('0.2.3-alpha.3', peerRange, { includePrerelease: true }),
+          `${peerName} range "${peerRange}" must accept 0.2.3-alpha.3`,
+        ).toBe(true)
       }
     }
 
@@ -180,6 +188,7 @@ describe('package.json & L3.5_DSH_BUNDLE_REQUIRED manifest compliance', () => {
     const { engines: _omittedEngines, ...peerOnlyManifest } = pkg
     expect(evaluatePluginCompatibility(peerOnlyManifest, {}, '0.2.2-rc.5')).toBeUndefined()
     expect(evaluatePluginCompatibility(peerOnlyManifest, {}, '0.2.3-alpha.2')).toBeUndefined()
+    expect(evaluatePluginCompatibility(peerOnlyManifest, {}, '0.2.3-alpha.3')).toBeUndefined()
 
     // NO "prepare" script (prevents pnpm >= 10 allowBuilds blocks on Git/local installs)
     expect(pkg.scripts).toBeDefined()
