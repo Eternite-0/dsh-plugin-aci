@@ -10,7 +10,7 @@ The `DSH Runtime Integration` workflow complements the fast Vitest suite by inst
 4. Reads the content-addressed artifact from `$DSH_HOME/aci-store`, independently recomputes SHA-256, resumes the same DSH session, and calls the real `aci_expand` tool to restore the original fixture lines.
 5. Runs `dsh-aci status` and verifies the installed profile, selected preset, and persisted artifact count.
 
-The workflow uses no provider secret and makes no external model API calls. The local proxy only rewrites the mock server's fixed tool-call ID; it does not alter tool names, arguments, results, or model behavior. It is a **runtime integration and deterministic mechanism test**, not a model-quality benchmark. It does not measure real-provider token billing, KV-cache hit rate, coding-task resolution rate, or latency. Those metrics require a separate controlled live-provider benchmark with fixed model, tasks, seeds, and provider telemetry.
+The workflow uses no provider secret and makes no external model API calls. The local proxy only rewrites the mock server's fixed tool-call ID; it does not alter tool names, arguments, results, or model behavior. Uploaded diagnostics retain request metadata and a short last-user-message preview, not full prompts or tool schemas. It is a **runtime integration and deterministic mechanism test**, not a model-quality benchmark. It does not measure real-provider token billing, KV-cache hit rate, coding-task resolution rate, or latency. Those metrics require a separate controlled live-provider benchmark with fixed model, tasks, seeds, and provider telemetry.
 
 ## Local invocation
 

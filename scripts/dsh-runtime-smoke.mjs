@@ -131,6 +131,29 @@ async function startUniqueToolCallIdProxy(upstreamBaseURL) {
   }
 }
 
+
+function summarizeMockRequestBody(body) {
+  const payload = body && typeof body === 'object' ? body : {}
+  const messages = Array.isArray(payload.messages) ? payload.messages : []
+  const lastUserMessage = [...messages].reverse().find(message => message?.role === 'user')
+  const content = lastUserMessage?.content
+  const preview = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\\n')
+      : ''
+  return {
+    model: typeof payload.model === 'string' ? payload.model : null,
+    maxTokens: Number.isFinite(payload.max_tokens) ? payload.max_tokens : null,
+    messageCount: messages.length,
+    messageRoles: messages.map(message => message?.role ?? 'unknown'),
+    lastUserMessagePreview: preview.slice(0, 240),
+    toolNames: Array.isArray(payload.tools)
+      ? payload.tools.map(tool => tool?.name).filter(name => typeof name === 'string')
+      : [],
+  }
+}
+
 async function main() {
   assert.ok(dshHome.length > 1 && dshHome !== path.parse(dshHome).root, 'DSH_HOME must be an isolated directory')
   assert.ok(mockModule, 'DSH_MOCK_SERVER_MODULE is required')
@@ -175,7 +198,7 @@ async function main() {
     ], { cwd: workspace, env: admissionEnv })
     await fs.writeFile(path.join(reportDir, 'admission-run.ndjson'), admissionRun.stdout)
     await fs.writeFile(path.join(reportDir, 'admission-mock-requests.json'), JSON.stringify({
-      mockServer: admissionServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body })),
+      mockServer: admissionServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, request: summarizeMockRequestBody(body) })),
       proxy: admissionProxy.requests,
     }, null, 2) + '\n')
     const admissionEvents = eventsFrom(admissionRun, 'DSH admission run')
@@ -228,7 +251,7 @@ async function main() {
     ], { cwd: workspace, env: recoveryEnv })
     await fs.writeFile(path.join(reportDir, 'recovery-run.ndjson'), recoveryRun.stdout)
     await fs.writeFile(path.join(reportDir, 'recovery-mock-requests.json'), JSON.stringify({
-      mockServer: recoveryServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body })),
+      mockServer: recoveryServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, request: summarizeMockRequestBody(body) })),
       proxy: recoveryProxy.requests,
     }, null, 2) + '\n')
     const recoveryEvents = eventsFrom(recoveryRun, 'DSH recovery run')
