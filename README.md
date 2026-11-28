@@ -26,11 +26,16 @@ Built-in `dsh-compaction-basic` summarizes the **early conversation prefix** `[1
 
 #### 1. Web / Desktop Profile
 ```bash
-# Install from npm registry
+# From npm (available once the package is published there)
 dsh plugin --profile web add dsh-plugin-aci
 
-# Or install directly from GitHub / local checkout (zero allowBuilds prompts!)
-dsh plugin --profile web add github:Eternite-0/dsh-plugin-aci
+# Recommended: pin the released commit
+dsh plugin --profile web add "git+https://github.com/Eternite-0/dsh-plugin-aci.git#c1dadb4"
+
+# Or the prebuilt tarball attached to the GitHub release
+dsh plugin --profile web add "https://github.com/Eternite-0/dsh-plugin-aci/releases/download/v0.1.0/dsh-plugin-aci-0.1.0.tgz"
+
+# Or a local checkout (zero allowBuilds prompts!)
 dsh plugin --profile web add ./dsh-plugin-aci
 
 # Desktop profile uses the same bundle architecture:
@@ -277,11 +282,16 @@ DeepSeek Harness 内置的 `dsh-compaction-basic` 在上下文压力升高时，
 
 #### 1. Web / Desktop 模式安装
 ```bash
-# 从 npm 安装到 Web Profile
+# 从 npm 安装（该包发布到 npm 后可用）
 dsh plugin --profile web add dsh-plugin-aci
 
-# 从 GitHub 或本地目录直接安装（无需 allowBuilds 审批！）
-dsh plugin --profile web add github:Eternite-0/dsh-plugin-aci
+# 推荐：锁定已发布提交
+dsh plugin --profile web add "git+https://github.com/Eternite-0/dsh-plugin-aci.git#c1dadb4"
+
+# 或直接用 GitHub Release 里附带的预构建 tarball
+dsh plugin --profile web add "https://github.com/Eternite-0/dsh-plugin-aci/releases/download/v0.1.0/dsh-plugin-aci-0.1.0.tgz"
+
+# 或本地目录直接安装（无需 allowBuilds 审批！）
 dsh plugin --profile web add ./dsh-plugin-aci
 
 # Desktop 桌面端 Profile 同样适用：
