@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "title": { "en": "ACI plugins", "zh": "ACI 插件" },
+  "description": {
+    "en": "Reversible context governance for DeepSeek Harness: cache-preserving compaction with lossless artifact recall.",
+    "zh": "面向 DeepSeek Harness 的可逆上下文治理：缓存友好的压缩 + 无损制品回溯。"
+  },
+  "metadata": {
+    "categories": {
+      "context": { "title": { "en": "Context", "zh": "上下文" }, "order": 10 }
+    },
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-plugin-aci",
+      "title": {
+        "en": "ACI — Adaptive Context Intelligence",
+        "zh": "ACI 自适应上下文智能"
+      },
+      "description": {
+        "en": "Admission gate + cache-aware DP suffix compaction (k*) + lossless artifact://<sha256> recall. Keeps the warm KV prefix byte-identical; aci_expand restores anything it folds.",
+        "zh": "准入门 + 缓存友好的 DP 后缀压缩（k*）+ 无损 artifact://<sha256> 回溯。保持 KV 前缀字节恒温，被折叠的内容都能用 aci_expand 原样取回。"
+      },
+      "author": "Éternité",
+      "homepage": "https://github.com/Eternite-0/dsh-plugin-aci#readme",
+      "repository": { "url": "https://github.com/Eternite-0/dsh-plugin-aci" },
+      "metadata": {
+        "category": "context",
+        "keywords": ["context", "compaction", "kv-cache", "token", "dedup", "recall"],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1795870090,
+          "engines": { "dsh": ">=0.2.0 <0.3.0" },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Eternite-0/dsh-plugin-aci",
+            "commit": "c1dadb40a3da17383529f9e2d5beebf79b03427e"
+          }
+        }
+      ]
+    }
+  ]
+}
