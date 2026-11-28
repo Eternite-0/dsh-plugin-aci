@@ -155,7 +155,7 @@ async function main() {
   try {
     admissionServer = await startMockLlmServer({
       host: '127.0.0.1', port: 0, apiKey: mockKey,
-      sequence: ['tool_call_success', 'tool_call_success', 'success'],
+      sequence: ['tool_call_success', 'success', 'tool_call_success', 'success'],
       toolName: 'read',
       toolArguments: JSON.stringify({ file_path: 'aci-fixture.txt', limit: 1_500 }),
       successText: 'ACI admission and duplicate-suppression smoke test completed.',
@@ -189,7 +189,7 @@ async function main() {
     assert.equal(readResults.length, 2, 'expected two read tool results')
     assert.ok(readResults[0].result.includes('[ACI-REF artifact://'), 'large read was not folded into an ACI reference')
     assert.ok(readResults[1].result.includes('DUPLICATE unchanged'), 'identical read was not deduplicated')
-    assert.equal(admissionServer.requests.length, 3, 'unexpected number of mock model requests')
+    assert.equal(admissionServer.requests.length, 4, 'expected two read calls, one session-title request, and one final response')
 
     const artifacts = await jsonFiles(path.join(dshHome, 'aci-store'))
     assert.equal(artifacts.length, 1, `expected one ACI artifact, found ${artifacts.length}`)
