@@ -177,7 +177,7 @@ async function main() {
     await fs.writeFile(path.join(reportDir, 'admission-mock-requests.json'), JSON.stringify({
       mockServer: admissionServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome })),
       proxy: admissionProxy.requests,
-    }, null, 2) + '\\n')
+    }, null, 2) + '\n')
     const admissionEvents = eventsFrom(admissionRun, 'DSH admission run')
 
     const sessionId = admissionEvents.find(event => event.type === 'session')?.sessionId
@@ -230,7 +230,7 @@ async function main() {
     await fs.writeFile(path.join(reportDir, 'recovery-mock-requests.json'), JSON.stringify({
       mockServer: recoveryServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome })),
       proxy: recoveryProxy.requests,
-    }, null, 2) + '\\n')
+    }, null, 2) + '\n')
     const recoveryEvents = eventsFrom(recoveryRun, 'DSH recovery run')
     const expandCalls = recoveryEvents.filter(event => event.type === 'tool_call' && event.tool === 'aci_expand')
     const expandIds = new Set(expandCalls.map(call => call.callId))
