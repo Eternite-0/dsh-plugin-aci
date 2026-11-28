@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -59,6 +60,77 @@ async function jsonFiles(root) {
   return result.sort()
 }
 
+
+let mockToolCallSequence = 0
+
+/**
+ * The upstream DSH mock server currently emits the constant tool-use id
+ * "mock-call-1" for every scripted tool response. DSH sessions require a
+ * distinct identity for each invocation, so this local test-only reverse
+ * proxy rewrites those IDs while preserving the official mock server's
+ * request scripting and SSE payload.
+ */
+async function startUniqueToolCallIdProxy(upstreamBaseURL) {
+  const requests = []
+  const server = createServer((incoming, outgoing) => {
+    void (async () => {
+      const chunks = []
+      for await (const chunk of incoming) chunks.push(Buffer.from(chunk))
+      const headers = {}
+      for (const [name, value] of Object.entries(incoming.headers)) {
+        if (value === undefined || ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding'].includes(name)) continue
+        headers[name] = Array.isArray(value) ? value.join(', ') : value
+      }
+      const upstreamResponse = await fetch(new URL(incoming.url ?? '/', upstreamBaseURL), {
+        method: incoming.method ?? 'POST',
+        headers,
+        body: Buffer.concat(chunks),
+      })
+      const upstreamText = await upstreamResponse.text()
+      const rewrittenToolCallIds = []
+      const rewrittenText = upstreamText.replace(/"mock-call-1"/gu, () => {
+        const id = `aci-ci-call-${++mockToolCallSequence}`
+        rewrittenToolCallIds.push(id)
+        return `"${id}"`
+      })
+      requests.push({
+        path: incoming.url ?? '/',
+        upstreamStatus: upstreamResponse.status,
+        rewrittenToolCallIds,
+      })
+      outgoing.writeHead(upstreamResponse.status, {
+        'content-type': upstreamResponse.headers.get('content-type') ?? 'application/octet-stream',
+        'cache-control': upstreamResponse.headers.get('cache-control') ?? 'no-cache',
+      })
+      outgoing.end(rewrittenText)
+    })().catch(error => {
+      requests.push({ path: incoming.url ?? '/', error: error instanceof Error ? error.message : String(error) })
+      if (!outgoing.headersSent) outgoing.writeHead(502, { 'content-type': 'application/json' })
+      outgoing.end(JSON.stringify({ error: { message: 'ACI CI mock proxy failed' } }))
+    })
+  })
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+  const address = server.address()
+  let closing
+  return {
+    baseURL: `http://127.0.0.1:${address.port}`,
+    requests,
+    close() {
+      return (closing ??= new Promise(resolve => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      }))
+    },
+  }
+}
+
 async function main() {
   assert.ok(dshHome.length > 1 && dshHome !== path.parse(dshHome).root, 'DSH_HOME must be an isolated directory')
   assert.ok(mockModule, 'DSH_MOCK_SERVER_MODULE is required')
@@ -78,6 +150,8 @@ async function main() {
 
   let admissionServer
   let recoveryServer
+  let admissionProxy
+  let recoveryProxy
   try {
     admissionServer = await startMockLlmServer({
       host: '127.0.0.1', port: 0, apiKey: mockKey,
@@ -88,17 +162,22 @@ async function main() {
       chunkSize: 1_024,
     })
 
+    admissionProxy = await startUniqueToolCallIdProxy(admissionServer.baseURL)
     const admissionEnv = {
       ...process.env,
       DSH_HOME: dshHome,
       DEEPSEEK_API_KEY: mockKey,
-      DEEPSEEK_BASE_URL: `${admissionServer.baseURL}/v1`,
+      DEEPSEEK_BASE_URL: `${admissionProxy.baseURL}/v1`,
     }
     const admissionRun = await run('dsh', [
       '--profile', 'headless', '--json',
       'Read aci-fixture.txt twice with the read tool, then report completion.',
     ], { cwd: workspace, env: admissionEnv })
     await fs.writeFile(path.join(reportDir, 'admission-run.ndjson'), admissionRun.stdout)
+    await fs.writeFile(path.join(reportDir, 'admission-mock-requests.json'), JSON.stringify({
+      mockServer: admissionServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome })),
+      proxy: admissionProxy.requests,
+    }, null, 2) + '\\n')
     const admissionEvents = eventsFrom(admissionRun, 'DSH admission run')
 
     const sessionId = admissionEvents.find(event => event.type === 'session')?.sessionId
@@ -122,6 +201,9 @@ async function main() {
     )
     assert.ok(artifact.content.includes('ACI_FIXTURE_LINE_0001'), 'stored artifact lost original content')
     const artifactRef = `artifact://${artifact.sha256}`
+    assert.equal(admissionProxy.requests.flatMap(request => request.rewrittenToolCallIds ?? []).length, 2, 'expected unique IDs for both scripted read calls')
+    await admissionProxy.close()
+    admissionProxy = undefined
     await admissionServer.close()
     admissionServer = undefined
 
@@ -133,17 +215,22 @@ async function main() {
       successText: 'ACI reversible recovery smoke test completed.',
       chunkSize: 1_024,
     })
+    recoveryProxy = await startUniqueToolCallIdProxy(recoveryServer.baseURL)
     const recoveryEnv = {
       ...process.env,
       DSH_HOME: dshHome,
       DEEPSEEK_API_KEY: mockKey,
-      DEEPSEEK_BASE_URL: `${recoveryServer.baseURL}/v1`,
+      DEEPSEEK_BASE_URL: `${recoveryProxy.baseURL}/v1`,
     }
     const recoveryRun = await run('dsh', [
       '--profile', 'headless', '--json', '--session-id', sessionId,
       `Use aci_expand to restore lines 1-30 from ${artifactRef}, then report completion.`,
     ], { cwd: workspace, env: recoveryEnv })
     await fs.writeFile(path.join(reportDir, 'recovery-run.ndjson'), recoveryRun.stdout)
+    await fs.writeFile(path.join(reportDir, 'recovery-mock-requests.json'), JSON.stringify({
+      mockServer: recoveryServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome })),
+      proxy: recoveryProxy.requests,
+    }, null, 2) + '\\n')
     const recoveryEvents = eventsFrom(recoveryRun, 'DSH recovery run')
     const expandCalls = recoveryEvents.filter(event => event.type === 'tool_call' && event.tool === 'aci_expand')
     const expandIds = new Set(expandCalls.map(call => call.callId))
@@ -169,7 +256,7 @@ async function main() {
       testKind: 'dsh-plugin-aci-runtime-integration',
       dshVersion,
       pluginVersion: JSON.parse(await fs.readFile(path.join(process.cwd(), 'package.json'), 'utf8')).version,
-      provider: 'scripted @deepseek-ai/dsh-llm-mock-server',
+      provider: 'scripted @deepseek-ai/dsh-llm-mock-server via test-only unique-tool-call-id proxy',
       realProviderCalls: 0,
       realModelQualityMeasured: false,
       kvCacheTelemetryMeasured: false,
@@ -179,6 +266,7 @@ async function main() {
       artifactLines: artifact.lineCount,
       assertions: {
         dshHeadlessRuntimeBooted: true,
+        mockToolCallIdsUniquePerInvocation: true,
         standardAciPresetMounted: true,
         realReadToolExecuted: true,
         preInjectionAdmissionCompressedLargeRead: true,
@@ -203,6 +291,8 @@ async function main() {
     ].join('\n'))
     console.log(`DSH + ACI runtime integration passed. Report: ${path.join(reportDir, 'report.json')}`)
   } finally {
+    if (admissionProxy) await admissionProxy.close()
+    if (recoveryProxy) await recoveryProxy.close()
     if (admissionServer) await admissionServer.close()
     if (recoveryServer) await recoveryServer.close()
     await fs.rm(workspace, { recursive: true, force: true })

@@ -6,11 +6,11 @@ The `DSH Runtime Integration` workflow complements the fast Vitest suite by inst
 
 1. Installs the pinned DSH CLI (`0.2.3-alpha.3`) and the exact tarball produced by `npm pack`.
 2. Applies the `standard-aci` preset to the isolated `headless` profile and checks the composed Cordis tree contains `aci-governance` and `preset-standard-aci`.
-3. Starts the real DSH Agent Loop against DSH's local scripted LLM mock server. The mock returns two identical `read` tool calls over a large fixture. The test checks that ACI replaces the first output with an `[ACI-REF]` summary and folds the second into `DUPLICATE unchanged`.
+3. Starts the real DSH Agent Loop against DSH's local scripted LLM mock server. The mock returns two identical `read` tool calls over a large fixture. The upstream mock server currently reuses the literal tool-call ID `mock-call-1`; a test-only local reverse proxy assigns a fresh ID to each response so DSH can persist both distinct invocations. The test checks that ACI replaces the first output with an `[ACI-REF]` summary and folds the second into `DUPLICATE unchanged`.
 4. Reads the content-addressed artifact from `$DSH_HOME/aci-store`, independently recomputes SHA-256, resumes the same DSH session, and calls the real `aci_expand` tool to restore the original fixture lines.
 5. Runs `dsh-aci status` and verifies the installed profile, selected preset, and persisted artifact count.
 
-The workflow uses no provider secret and makes no external model API calls. It is a **runtime integration and deterministic mechanism test**, not a model-quality benchmark. It does not measure real-provider token billing, KV-cache hit rate, coding-task resolution rate, or latency. Those metrics require a separate controlled live-provider benchmark with fixed model, tasks, seeds, and provider telemetry.
+The workflow uses no provider secret and makes no external model API calls. The local proxy only rewrites the mock server's fixed tool-call ID; it does not alter tool names, arguments, results, or model behavior. It is a **runtime integration and deterministic mechanism test**, not a model-quality benchmark. It does not measure real-provider token billing, KV-cache hit rate, coding-task resolution rate, or latency. Those metrics require a separate controlled live-provider benchmark with fixed model, tasks, seeds, and provider telemetry.
 
 ## Local invocation
 
