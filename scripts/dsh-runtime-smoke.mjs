@@ -175,7 +175,7 @@ async function main() {
     ], { cwd: workspace, env: admissionEnv })
     await fs.writeFile(path.join(reportDir, 'admission-run.ndjson'), admissionRun.stdout)
     await fs.writeFile(path.join(reportDir, 'admission-mock-requests.json'), JSON.stringify({
-      mockServer: admissionServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome })),
+      mockServer: admissionServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body })),
       proxy: admissionProxy.requests,
     }, null, 2) + '\n')
     const admissionEvents = eventsFrom(admissionRun, 'DSH admission run')
@@ -228,7 +228,7 @@ async function main() {
     ], { cwd: workspace, env: recoveryEnv })
     await fs.writeFile(path.join(reportDir, 'recovery-run.ndjson'), recoveryRun.stdout)
     await fs.writeFile(path.join(reportDir, 'recovery-mock-requests.json'), JSON.stringify({
-      mockServer: recoveryServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome })),
+      mockServer: recoveryServer.requests.map(({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body }) => ({ attempt, scriptBehavior, behavior, path: requestPath, chunksSent, outcome, body })),
       proxy: recoveryProxy.requests,
     }, null, 2) + '\n')
     const recoveryEvents = eventsFrom(recoveryRun, 'DSH recovery run')
