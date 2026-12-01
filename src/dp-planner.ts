@@ -26,8 +26,6 @@ import type {
 
 /** Minimum route tokens before a surface node is worth replacing with an `[ACI-REF ...]` stub. */
 const MIN_CANDIDATE_TOKENS = 60
-/** Minimum route tokens for a non-tool bulky message to qualify as Tier-2 `'aged'`. */
-const MIN_AGED_MESSAGE_TOKENS = 120
 /** Estimated fixed framing overhead (`<compacted-summary>` wrapper) in tokens. */
 const CHECKPOINT_FRAME_OVERHEAD_TOKENS = 72
 /** Estimated per-compacted-candidate `[ACI-REF artifact://<sha256> | seq <n> ...]` line cost in tokens. */
@@ -241,14 +239,26 @@ export function extractSurfaceEventText(session: Session, event: SessionEvent): 
   }
 }
 
+/** Do not flatten a DSH control message, checkpoint, or opaque content into user text. */
+export function isAciSurfaceBarrier(session: Session, event: SessionEvent): boolean {
+  if (event.type === 'system/message' || event.type === 'developer/message'
+    || event.type === 'user/message') return true
+  const message = session.deriveEventMessage(event)
+  if (message === null) return true
+  if (message.role === 'tool' && (message.isError
+    || isAlreadyAciStub(extractBlocksText(message.content)))) return true
+  if (message.role === 'assistant' && !message.content.some(block => block.type === 'tool-call')) return true
+  return message.content.some(block => block.type !== 'text'
+    && !(message.role === 'assistant' && (block.type === 'tool-call' || block.type === 'reasoning')))
+}
+
 function extractEmbeddedArtifactRef(text: string): string | undefined {
   const match = /artifact:\/\/([0-9a-f]{8,64})/i.exec(text)
   return match ? `artifact://${match[1]!.toLowerCase()}` : undefined
 }
 
 function isAlreadyAciStub(text: string): boolean {
-  const trimmed = text.trim()
-  return trimmed.startsWith('[ACI-REF ') && trimmed.length < 360
+  return /\[ACI-REF artifact:\/\//i.test(text)
 }
 
 /**
@@ -687,8 +697,8 @@ export function classifyCandidates(
 
   for (let idx = 0; idx < descriptors.length; idx += 1) {
     const desc = descriptors[idx]!
-    if (desc.eventType === 'system/message') continue
-    if (desc.alreadyCompactedRef) continue
+    if (desc.eventType !== 'tool/result' || desc.isErrorResult) continue
+    if (desc.alreadyCompactedRef || isAciSurfaceBarrier(session, desc.event)) continue
 
     let tier: CandidateTier | undefined
     let classificationReason = ''
@@ -701,6 +711,7 @@ export function classifyCandidates(
         const laterSurfaceOp = descriptors.find(
           later =>
             later.surfaceIndex > desc.surfaceIndex
+            && !later.isErrorResult
             && (
               (later.touchedNormalizedPaths.includes(desc.normalizedPath!) && later.isFileMutation)
               || (later.normalizedPath === desc.normalizedPath && later.isFileRead && laterReadCoversEarlier(desc, later))
@@ -719,18 +730,7 @@ export function classifyCandidates(
         }
       }
 
-      // 1b. Earlier failed command/test tool/result when a newer command/verification tool/result exists later.
-      if (tier === undefined && desc.isCommandRun && desc.isErrorResult) {
-        const newerCommand = descriptors.find(
-          later => later.surfaceIndex > desc.surfaceIndex && later.eventType === 'tool/result' && later.isCommandRun,
-        )
-        if (newerCommand !== undefined) {
-          tier = 'superseded'
-          classificationReason = `superseded: failed command output superseded by newer run at seq ${newerCommand.seq}`
-        }
-      }
-
-      // 1c. Identical verbatim read-only tool output repeated later on the current surface.
+      // 1b. Identical verbatim read-only output repeated on the current surface.
       if (tier === undefined && !desc.isMutatingTool && !desc.isErrorResult && desc.text.length >= config.duplicateMinChars) {
         const identicalLater = descriptors.find(
           later =>
@@ -754,13 +754,7 @@ export function classifyCandidates(
       if (desc.eventType === 'tool/result' && !desc.isMutatingTool && desc.tokens >= MIN_CANDIDATE_TOKENS) {
         tier = 'aged'
         classificationReason = `aged: read-only tool result (${desc.stepAge} steps old >= ${config.agedMinStepAge})`
-      } else if (
-        (desc.eventType === 'tool/result' || desc.eventType === 'user/message' || desc.eventType === 'assistant/message')
-        && !desc.isMutatingTool
-        && desc.tokens >= MIN_AGED_MESSAGE_TOKENS
-      ) {
-        tier = 'aged'
-        classificationReason = `aged: bulky historical ${desc.eventType} (${desc.stepAge} steps old >= ${config.agedMinStepAge})`
+
       }
     }
 
@@ -795,10 +789,26 @@ export function classifyCandidates(
  * (for example, a short session `< 7` steps old with oversized prompts/outputs).
  * Never invoked when `onlySuperseded === true` or `trigger === 'pressure'`.
  */
-function buildEmergencyCandidates(
+export function protectedAciSurfaceSeqs(
+  session: Session, measurement: TokenMeasurement, govState: SessionGovernanceState,
+  config: ResolvedAciConfig, candidates: readonly CompactionCandidate[],
+): ReadonlySet<SessionSeq> {
+  const classified = new Map(candidates.map(c => [c.seq, c]))
+  const protectedSeqs = new Set(candidates.filter(c => c.protected).map(c => c.seq))
+  const descriptors = buildSurfaceDescriptors(session, measurement, govState)
+  for (const desc of descriptors) {
+    if (desc.isErrorResult || (evaluateShieldReason(desc, descriptors, govState, config, false) !== undefined
+      && !classified.has(desc.seq))) protectedSeqs.add(desc.seq)
+  }
+  return protectedSeqs
+}
+
+export function buildEmergencyCandidates(
   session: Session,
   measurement: TokenMeasurement,
   govState: SessionGovernanceState,
+  config: ResolvedAciConfig,
+  explicit = false,
 ): CompactionCandidate[] {
   const nodes = session.surface.nodes
   if (nodes.length < 2) return []
@@ -809,7 +819,7 @@ function buildEmergencyCandidates(
   if (nodes.length - minIdx < 2) return []
 
   // Preserve at least the final balanced step/message at the tail when possible.
-  let maxEndIdx = nodes.length - 2
+  let maxEndIdx = nodes.length - (explicit ? 1 : 2)
   while (maxEndIdx >= minIdx && !toolPairingBalancedAfter(session, nodes[maxEndIdx]!)) {
     maxEndIdx -= 1
   }
@@ -820,9 +830,9 @@ function buildEmergencyCandidates(
 
   for (const desc of descriptors) {
     if (desc.surfaceIndex < minIdx || desc.surfaceIndex > maxEndIdx) continue
-    if (desc.eventType === 'system/message' || desc.alreadyCompactedRef) continue
-    if (govState.latestUnresolvedErrorSeq !== null && desc.seq === govState.latestUnresolvedErrorSeq) continue
-    if (matchesPinnedRefs(desc, govState.pinnedRefs) !== undefined) continue
+    if (desc.eventType !== 'tool/result' || desc.isErrorResult || desc.isMutatingTool
+      || desc.alreadyCompactedRef || isAciSurfaceBarrier(session, desc.event)) continue
+    if (evaluateShieldReason(desc, descriptors, govState, config, false) !== undefined) continue
     if (desc.tokens < MIN_CANDIDATE_TOKENS) continue
 
     fallback.push({
@@ -889,6 +899,7 @@ export function planOptimalSuffixCut(params: {
     action: 'none',
     shadowedSeqs: [],
     pruneCandidates: [],
+    archiveCandidates: [],
     tokensFreed: 0,
     heuristicTokensFreed: 0,
     cacheBustTokens: 0,
@@ -951,6 +962,17 @@ export function planOptimalSuffixCut(params: {
     balancedAfter[i] = toolPairingBalancedAfter(session, surfaceNodes[i]!)
   }
 
+  // Each protected node is an actual boundary, not merely ineligible for a ref.
+  // Otherwise the planner can still swallow it as flattened checkpoint prose.
+  const protectedSeqs = protectedAciSurfaceSeqs(session, measurement, govState, config, candidates)
+  const barrierPrefix = [0]
+  for (const seq of surfaceNodes) {
+    const event = session.eventAt(seq)
+    barrierPrefix.push(barrierPrefix.at(-1)! + Number(
+      protectedSeqs.has(seq) || event === undefined || isAciSurfaceBarrier(session, event),
+    ))
+  }
+
   const minNetSavings = Math.floor(Math.max(pressureTokens, effectiveWindow * 0.12) * 0.14)
   const savingsMultiplier = 1 + Math.max(1, estHorizon - 1) * (1 - 0.9 * rho)
   const cacheBustWeight = 0.9 * rho
@@ -965,7 +987,7 @@ export function planOptimalSuffixCut(params: {
 
     const activeByIndex = new Map<number, CompactionCandidate>()
     for (const cand of pool) {
-      if (cand.protected) continue
+      if (cand.protected || cand.eventType !== 'tool/result') continue
       if (onlySuperseded && cand.tier !== 'superseded') continue
       const currentIdx = indexBySeq.get(cand.seq)
       if (currentIdx === undefined || currentIdx < minStartIdx) continue
@@ -1008,6 +1030,7 @@ export function planOptimalSuffixCut(params: {
     // traversing k from right to left: endIdx down to minStartIdx).
     for (const endIdx of sortedEndIndices) {
       for (let k = endIdx; k >= minStartIdx; k -= 1) {
+        if (barrierPrefix[endIdx + 1]! > barrierPrefix[k]!) break
         if (!balancedBefore[k]) continue
 
         const activeInSpan: CompactionCandidate[] = []
@@ -1085,6 +1108,7 @@ export function planOptimalSuffixCut(params: {
       endIdx: bestEndIdx,
       shadowedSeqs,
       pruneCandidates,
+      archiveCandidates: bestActiveInSpan,
       tokensFreed: bestS,
       heuristicTokensFreed,
       cacheBustTokens: bestI,
@@ -1105,7 +1129,7 @@ export function planOptimalSuffixCut(params: {
   // Emergency / explicit manual fallback when trigger is 'context-overflow' or 'manual'
   // and `onlySuperseded` is NOT active.
   if (!onlySuperseded && (trigger === 'context-overflow' || trigger === 'manual')) {
-    const emergencyCandidates = buildEmergencyCandidates(session, measurement, govState)
+    const emergencyCandidates = buildEmergencyCandidates(session, measurement, govState, config)
     const fallbackDecision = evaluateCandidatePool(emergencyCandidates, true)
     if (fallbackDecision !== null) {
       return fallbackDecision

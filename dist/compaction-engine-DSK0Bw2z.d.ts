@@ -381,6 +381,8 @@ interface DpCutEvaluation {
   readonly shadowedSeqs: readonly SessionSeq[];
   /** Individual `'tool/result'` candidates selected for model-free `compaction/prune` rewrites. */
   readonly pruneCandidates: readonly CompactionCandidate[];
+  /** Exact eligible artifacts priced by this cut, including overflow fallback. */
+  readonly archiveCandidates: readonly CompactionCandidate[];
   /** Expected route-priced tokens removed by the cut/prune before summary framing. */
   readonly tokensFreed: number;
   /** Fixed-heuristic token sum of `shadowedSeqs` (`shadowedTokenCount` for `compaction/summary`). */
@@ -483,4 +485,4 @@ declare class AciCompactionEngine extends CompactionEngine {
   compactRegion(start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal?: AbortSignal): Promise<CompactionResult>;
 }
 export { SessionGovernanceState as C, SemanticVerdictOutput as S, ToolReadObservation as T, IReversibleContextStore as _, AciContextSource as a, ResolvedAciConfig as b, ActiveDedupEntry as c, CandidateTier as d, CommandRunObservation as f, ExpandResult as g, ExpandQueryOptions as h, AciConfig as i, ArtifactKind as l, DpCutEvaluation as m, AciToolResultPruner as n, AciHostRuntime as o, CompactionCandidate as p, ACI_CONFIG_DEFAULTS as r, AciPluginMode as s, AciCompactionEngine as t, ArtifactRecord as u, ISessionStateManager as v, SessionLedgerStats as w, SemanticVerdictInput as x, PutArtifactInput as y };
-//# sourceMappingURL=compaction-engine-BJB99vBq.d.ts.map
+//# sourceMappingURL=compaction-engine-DSK0Bw2z.d.ts.map

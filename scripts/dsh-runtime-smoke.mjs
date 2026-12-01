@@ -176,6 +176,8 @@ async function main() {
   let recoveryServer
   let admissionProxy
   let recoveryProxy
+  let nativeServer
+  let nativeProxy
   try {
     admissionServer = await startMockLlmServer({
       host: '127.0.0.1', port: 0, apiKey: mockKey,
@@ -275,6 +277,37 @@ async function main() {
     assert.ok(status.stdout.includes('Stored Artifacts:  1'))
     await fs.writeFile(path.join(reportDir, 'dsh-aci-status.txt'), status.stdout + status.stderr)
 
+    // Headless uses a host Agent, not the preset selected for Web/Desktop.
+    // Re-enable the upstream host services while keeping ACI installed.
+    const nativeOverlay = path.join(workspace, 'native-compaction.yml')
+    await fs.writeFile(nativeOverlay, [
+      '- id: compaction-basic', '  disabled: false',
+      '- id: tool-result-pruner', '  disabled: false', '',
+    ].join('\n'))
+    {
+      nativeServer = await startMockLlmServer({
+        host: '127.0.0.1', port: 0, apiKey: mockKey,
+        sequence: ['tool_call_success', 'success', 'tool_call_success', 'success'],
+        toolName: 'read',
+        toolArguments: JSON.stringify({ file_path: 'aci-fixture.txt', limit: 1_500 }),
+        successText: 'Stock preset fixture completed.',
+      })
+      nativeProxy = await startUniqueToolCallIdProxy(nativeServer.baseURL)
+      const nativeRun = await run('dsh', [
+        '--profile', 'headless', '--patch', nativeOverlay, '--json', 'Read aci-fixture.txt twice, then report completion.',
+      ], { cwd: workspace, env: { ...recoveryEnv, DEEPSEEK_BASE_URL: `${nativeProxy.baseURL}/v1` } })
+      await fs.writeFile(path.join(reportDir, 'stock-run.ndjson'), nativeRun.stdout)
+      const nativeEvents = eventsFrom(nativeRun, 'Stock preset run')
+      const ids = new Set(nativeEvents.filter(e => e.type === 'tool_call' && e.tool === 'read').map(e => e.callId))
+      const results = nativeEvents.filter(e => e.type === 'tool_result' && ids.has(e.callId))
+      assert.equal(results.length, 2)
+      for (const event of results) {
+        assert.ok(event.result.includes('ACI_FIXTURE_LINE_0001'), 'stock preset lost live read text')
+        assert.doesNotMatch(event.result, /ACI-REF|DUPLICATE unchanged/u)
+      }
+      assert.equal((await jsonFiles(path.join(dshHome, 'aci-store'))).length, 1)
+    }
+
     const report = {
       schemaVersion: 1,
       testKind: 'dsh-plugin-aci-runtime-integration',
@@ -291,7 +324,9 @@ async function main() {
       assertions: {
         dshHeadlessRuntimeBooted: true,
         mockToolCallIdsUniquePerInvocation: true,
-        standardAciPresetMounted: true,
+        standardAciPresetConfigWritten: true,
+        headlessAciHostAdmissionVerified: true,
+        nativeHostPreservedTwoToolResults: true,
         realReadToolExecuted: true,
         preInjectionAdmissionCompressedLargeRead: true,
         duplicateReadSuppressed: true,
@@ -308,6 +343,7 @@ async function main() {
       `- Plugin version: \`${report.pluginVersion}\``,
       '- Actual DSH Headless profile installed from the built tarball: PASS',
       '- Admission `[ACI-REF]` and duplicate suppression: PASS',
+      '- Native host read results unchanged with plugin installed: PASS',
       '- Reversible artifact persistence and SHA-256 verification: PASS',
       '- Resumed-session `aci_expand` restoration: PASS',
       '- External model API calls: 0 (local scripted mock only)',
@@ -315,6 +351,8 @@ async function main() {
     ].join('\n'))
     console.log(`DSH + ACI runtime integration passed. Report: ${path.join(reportDir, 'report.json')}`)
   } finally {
+    if (nativeProxy) await nativeProxy.close()
+    if (nativeServer) await nativeServer.close()
     if (admissionProxy) await admissionProxy.close()
     if (recoveryProxy) await recoveryProxy.close()
     if (admissionServer) await admissionServer.close()

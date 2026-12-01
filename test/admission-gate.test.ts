@@ -381,7 +381,7 @@ describe('Module A: ReversibleContextStore, SessionStateManager, Summarizer & Ad
     await ctx.fiber.dispose()
   })
 
-  it('passes medium outputs DIRECT, protects error stacks under 0.65 risk vs 0.25 normal folding, and losslessly recovers massive floods via store.expand', async () => {
+  it('passes medium outputs DIRECT, keeps error stacks intact, and losslessly recovers massive floods via store.expand', async () => {
     const ctx = new Context()
     const listener = createPostExecuteListener(ctx, () => runtime)
     const session = Session.create(SessionId('sess-inequality'))
@@ -455,9 +455,15 @@ describe('Module A: ReversibleContextStore, SessionStateManager, Summarizer & Ad
     const massiveFlood = floodLines.join('\n')
     const expectedSha = computeSha256Hex(massiveFlood)
 
+    const downstream = { kind: 'accept' as const, content: [{ type: 'text' as const, text: massiveFlood }] }
+    const exec = makeExec({ name: 'bash', args: { command: 'npm run stress-suite' }, session })
+    expect(await listener(exec, makeSuccessResult(massiveFlood), async () => downstream)).toBe(downstream)
+    const unchanged = { kind: 'accept' as const }
+    expect(await listener(exec, makeErrorResult(massiveFlood), async () => unchanged)).toBe(unchanged)
+
     const floodDecision = await listener(
       makeExec({ name: 'bash', args: { command: 'npm run stress-suite' }, session }),
-      makeErrorResult(massiveFlood),
+      makeSuccessResult(massiveFlood),
       async () => ({ kind: 'accept' }),
     )
 

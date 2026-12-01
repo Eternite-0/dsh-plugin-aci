@@ -454,6 +454,8 @@ export interface DpCutEvaluation {
   readonly shadowedSeqs: readonly SessionSeq[]
   /** Individual `'tool/result'` candidates selected for model-free `compaction/prune` rewrites. */
   readonly pruneCandidates: readonly CompactionCandidate[]
+  /** Exact eligible artifacts priced by this cut, including overflow fallback. */
+  readonly archiveCandidates: readonly CompactionCandidate[]
   /** Expected route-priced tokens removed by the cut/prune before summary framing. */
   readonly tokensFreed: number
   /** Fixed-heuristic token sum of `shadowedSeqs` (`shadowedTokenCount` for `compaction/summary`). */
