@@ -15,6 +15,8 @@ import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type { PostToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 
+import { AciCompactionEngine } from './compaction-engine.js'
+import { isAciPresetId } from './presets.js'
 import { SessionStateManager } from './state.js'
 import { computeSha256Hex } from './store.js'
 import { buildStructuralSummary, estimateTextTokens } from './summarizer.js'
@@ -50,7 +52,6 @@ const TERMINAL_TOOLS = new Set([
   'run_command',
 ])
 
-const ERROR_REQUERY_RISK = 0.65
 const NORMAL_REQUERY_RISK = 0.25
 const BASELINE_WINDOW_FRACTION = 0.08
 
@@ -262,7 +263,8 @@ export function createPostExecuteListener(
     const decision = await next()
 
     try {
-      if (decision.kind === 'block') {
+      // Another middleware owns an explicit replacement; never summarize a summary.
+      if (decision.kind === 'block' || decision.content !== undefined) {
         return decision
       }
 
@@ -271,14 +273,22 @@ export function createPostExecuteListener(
       }
 
       const runtime = getRuntime()
+      // Built-in presets keep their own native request surface. Explicit mode
+      // 'governance' remains available for users who choose to compose both layers.
+      const agentCtx = exec.agent?.ctx
+      const preset = agentCtx === undefined ? undefined : ctx.get('agentPresets')?.composedPreset(agentCtx)
+      if (runtime.config.mode === 'auto') {
+        if (preset !== undefined && !isAciPresetId(preset)) return decision
+        if (preset === undefined) {
+          const engine = agentCtx?.get('compaction') ?? ctx.get('compaction')
+          if (engine !== undefined && !(engine instanceof AciCompactionEngine)) return decision
+        }
+      }
       const session = exec.agent?.session
       const sessionId = session?.id ?? exec.agent?.id ?? SessionId('aci-default-session')
       const govState = runtime.state.getOrCreate(sessionId)
 
-      const activeBlocks =
-        decision.kind === 'accept' && decision.content !== undefined
-          ? decision.content
-          : result.content
+      const activeBlocks = result.content
 
       if (activeBlocks.length === 0 || activeBlocks.some((block) => block.type !== 'text')) {
         return decision
@@ -401,6 +411,8 @@ export function createPostExecuteListener(
       // ---------------------------------------------------------------------
       // Rule 2: Online Re-Query Expected Inequality
       // ---------------------------------------------------------------------
+      if (isErrorOrNonZeroExit || /\[ACI-REF artifact:\/\//.test(rawText)) return decision
+
       const estHorizon = runtime.state.estimateHorizon(sessionId)
 
       let pressureTokens = 0
@@ -439,7 +451,7 @@ export function createPostExecuteListener(
 
       const summaryTokens = estimateTextTokens(summaryText)
       const deltaTokens = Math.max(0, origTokens - summaryTokens)
-      const requeryRisk = isErrorOrNonZeroExit ? ERROR_REQUERY_RISK : NORMAL_REQUERY_RISK
+      const requeryRisk = NORMAL_REQUERY_RISK
       const baselineTokens = Math.max(pressureTokens, Math.floor(contextWindow * BASELINE_WINDOW_FRACTION))
 
       if (deltaTokens > 0 && estHorizon * deltaTokens > requeryRisk * baselineTokens) {

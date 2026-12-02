@@ -1,7 +1,7 @@
 #!/usr/bin/env node
+import { parseArgs } from "node:util";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseArgs } from "node:util";
 import * as fs from "node:fs";
 // src/cli.ts
 /**

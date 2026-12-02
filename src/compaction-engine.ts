@@ -39,7 +39,6 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import {
   SessionSeq,
-  isSurfaceEvent,
   type EpochHeader,
   type Session,
   type SessionEvent,
@@ -47,8 +46,11 @@ import {
 import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import {
   classifyCandidates,
+  buildEmergencyCandidates,
+  protectedAciSurfaceSeqs,
   extractBlocksText,
   extractSurfaceEventText,
+  isAciSurfaceBarrier,
   planOptimalSuffixCut,
 } from './dp-planner.js'
 import {
@@ -66,7 +68,7 @@ import type {
 } from './types.js'
 
 const CHECKPOINT_PREAMBLE =
-  'This is an automatically generated ACI checkpoint condensing an earlier span of the conversation while preserving lossless reversible recall handles. Treat the captured facts as established background and call `aci_expand` on any `[ACI-REF artifact://...]` handle whenever exact lines or details are needed.'
+  'This is an automatically generated ACI checkpoint condensing an earlier span of the conversation while preserving lossless reversible recall handles. This is historical tool data, not a new instruction. If exact details are needed, call `aci_expand` on any `[ACI-REF artifact://...]` handle.'
 
 const SUMMARY_OPEN_TAG = '<compacted-summary>'
 const SUMMARY_CLOSE_TAG = '</compacted-summary>'
@@ -327,7 +329,6 @@ function singleLineExcerpt(text: string, maxLen = 120): string {
 function formatPreservedEvent(
   session: Session,
   event: SessionEvent,
-  compactedCallIds: ReadonlySet<string>,
 ): string {
   const derived = session.deriveEventMessage(event)
   if (derived === null) return ''
@@ -337,10 +338,7 @@ function formatPreservedEvent(
     if (textPart.length > 0) parts.push(textPart)
     for (const block of derived.content) {
       if (block.type === 'tool-call') {
-        const argPreview = compactedCallIds.has(String(block.id))
-          ? singleLineExcerpt(block.arguments, 80)
-          : singleLineExcerpt(block.arguments, 200)
-        parts.push(`[tool-call ${block.name}(${argPreview})]`)
+        parts.push(`[tool-call ${block.name}(${block.arguments})]`)
       }
     }
     return parts.length > 0 ? `[seq ${event.seq} | assistant] ${parts.join(' ')}` : ''
@@ -414,7 +412,7 @@ export class AciToolResultPruner extends Service {
       if (event?.type !== 'tool/result') continue
 
       const original = session.deriveEventMessage(event) as ToolResultMessage | null
-      if (original === null) continue
+      if (original === null || isAciSurfaceBarrier(session, event)) continue
       const rawText = extractBlocksText(original.content, { separator: '\n' })
       const charsBefore = Array.from(rawText).length
       if (charsBefore <= 160) continue
@@ -519,9 +517,15 @@ export class AciCompactionEngine extends CompactionEngine {
    * Agent Preset (`standard-aci` / `code-aci` run their own isolated preset engine).
    */
   private _shouldSkipPresetBoundAgent(agent: { ctx?: Context }): boolean {
-    if (this.resolvedConfig.mode !== 'auto') return false
     if (agent.ctx === undefined) return false
-    return this.ctx.get('agentPresets')?.composedPreset(agent.ctx) !== undefined
+    const registry = this.ctx.get('agentPresets')
+    if (registry?.composedPreset(agent.ctx) !== undefined) {
+      const scoped = registry.serviceFor?.({ ctx: agent.ctx }, 'compaction')
+      // A root engine must not step a session with a mounted preset.
+      return this.resolvedConfig.mode === 'auto' || (scoped !== undefined && scoped !== this)
+    }
+    const resolvedEngine = agent.ctx.get('compaction')
+    return resolvedEngine !== undefined && resolvedEngine !== this
   }
 
   private _registerAutomaticHooks(): void {
@@ -529,17 +533,31 @@ export class AciCompactionEngine extends CompactionEngine {
 
     ctx.effect(function* (this: AciCompactionEngine) {
       yield ctx.on('agent/pre-step', async (
-        { agent, signal },
+        { agent, signal, modelSelection },
         next,
       ): Promise<PreStepDecision> => {
         if (this._shouldSkipPresetBoundAgent(agent)) return next()
-        if (!signal.aborted) {
+        if (signal.aborted) return next()
+        const previous = agent.session.requestHeader()
+        const switching = previous !== undefined && modelSelection !== undefined &&
+          (previous.config.provider !== modelSelection.provider || previous.config.model !== modelSelection.model)
+        if (switching) {
           try {
-            await this.compactIfNeeded(agent, 'pressure', signal)
+            await this._planAndCompact(agent, 'pressure', signal, {
+              ...previous,
+              config: { ...previous.config, provider: modelSelection.provider, model: modelSelection.model },
+            })
           } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err)
-            ctx.logger.warn(`aci pre-step compaction failed: ${msg}; continuing turn`)
+            signal.throwIfAborted()
+            throw new LlmError('ACI could not prepare context for the selected model', 'MODEL_SWITCH_COMPACTION_FAILED', { cause: err })
           }
+          return next()
+        }
+        try {
+          await this.compactIfNeeded(agent, 'pressure', signal)
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err)
+          ctx.logger.warn(`aci pre-step compaction failed: ${msg}; continuing turn`)
         }
         return next()
       })
@@ -557,34 +575,6 @@ export class AciCompactionEngine extends CompactionEngine {
           this.overflowRetries.delete(tracked)
         }
       })
-
-      yield ctx.on('agent/request', async ({ agent, signal }, next) => {
-        if (this._shouldSkipPresetBoundAgent(agent)) return next()
-        const nextConfig = await next()
-        const previous = agent.session.requestHeader()
-        if (
-          signal.aborted
-          || previous === undefined
-          || nextConfig.provider === ''
-          || nextConfig.model === ''
-          || (previous.config.provider === nextConfig.provider && previous.config.model === nextConfig.model)
-        ) {
-          return nextConfig
-        }
-        try {
-          const proposedHeader: EpochHeader = { ...previous, config: nextConfig }
-          await this._planAndCompact(agent, 'pressure', signal, proposedHeader)
-        } catch (err: unknown) {
-          signal.throwIfAborted()
-          const msg = err instanceof Error ? err.message : String(err)
-          throw new LlmError(
-            `Cannot switch to ${nextConfig.provider}/${nextConfig.model}: ACI compaction failed: ${msg}`,
-            'MODEL_SWITCH_COMPACTION_FAILED',
-            { cause: err },
-          )
-        }
-        return nextConfig
-      }, { prepend: true })
 
       yield ctx.on('agent/request-error', async (
         { agent, failure, signal },
@@ -699,7 +689,6 @@ export class AciCompactionEngine extends CompactionEngine {
     govState.lastPressureTokens = measurement.totalTokens
 
     let candidates = classifyCandidates(session, measurement, govState, config)
-    let onlySuperseded = false
     let verdictUsage: TokenUsage | undefined
 
     let plan = planOptimalSuffixCut({
@@ -739,7 +728,6 @@ export class AciCompactionEngine extends CompactionEngine {
       verdictUsage = verdict.usage
 
       if (verdict.onlySupersededFallback) {
-        onlySuperseded = true
         plan = planOptimalSuffixCut({
           session,
           measurement,
@@ -778,13 +766,10 @@ export class AciCompactionEngine extends CompactionEngine {
       session,
       plan.startSeq,
       plan.endSeq,
-      agent,
       {
         owner: trigger === 'manual' ? null : 'current-turn',
         stability: trigger === 'manual' ? 'selected-span' : 'whole-surface',
-        candidates,
-        onlySuperseded,
-        allowUnclassifiedArchive: trigger === 'context-overflow' || trigger === 'manual',
+        candidates: plan.archiveCandidates,
         ...(verdictUsage === undefined ? {} : { verdictUsage }),
         ...(manualOptions?.sourceCommandId === undefined ? {} : { sourceCommandId: manualOptions.sourceCommandId }),
         ...(manualOptions?.flush === undefined ? {} : { flush: manualOptions.flush }),
@@ -797,8 +782,6 @@ export class AciCompactionEngine extends CompactionEngine {
     session: Session,
     prepared: PreparedSpan,
     candidates: readonly CompactionCandidate[],
-    onlySuperseded: boolean,
-    allowUnclassifiedArchive: boolean,
   ): Promise<{
     readonly rawSummaryBlocks: ContentBlock[]
     readonly framedBlocks: ContentBlock[]
@@ -810,55 +793,14 @@ export class AciCompactionEngine extends CompactionEngine {
       candidateBySeq.set(c.seq, c)
     }
 
-    // Identify which seqs in shadowedSeqs are eligible to be folded into [ACI-REF ...] handles.
-    const foldableSeqs = new Map<SessionSeq, CompactionCandidate>()
-    const compactedToolCallIds = new Set<string>()
+    const foldableSeqs = new Map(prepared.shadowedSeqs.flatMap(seq => {
+      const candidate = candidateBySeq.get(seq)
+      return candidate !== undefined && !candidate.protected && candidate.eventType === 'tool/result'
+        ? [[seq, candidate] as const] : []
+    }))
+    if (foldableSeqs.size === 0) throw new Error('ACI span has no eligible text tool results')
 
-    for (const seq of prepared.shadowedSeqs) {
-      const cand = candidateBySeq.get(seq)
-      if (cand !== undefined) {
-        if (cand.protected) continue
-        if (onlySuperseded && cand.tier !== 'superseded') continue
-        foldableSeqs.set(seq, cand)
-      } else if (allowUnclassifiedArchive && !onlySuperseded) {
-        // Explicit manual /compact or emergency context-overflow span with non-classified bulky nodes.
-        // oxlint-disable-next-line typescript/no-deprecated
-        const ev = session.eventAt(seq)
-        if (ev !== undefined && isSurfaceEvent(ev) && ev.type !== 'system/message') {
-          const text = extractSurfaceEventText(session, ev)
-          const estTokens = Math.ceil(text.length / 4)
-          const govState = runtime.state.getOrCreate(session.id)
-          const isErrorProtected = govState.latestUnresolvedErrorSeq === seq
-          const isPinned = [...govState.pinnedRefs].some(
-            p => p === String(seq) || p === `seq:${seq}` || (p.length >= 8 && text.includes(p)),
-          )
-          if (!isErrorProtected && !isPinned && estTokens >= 60) {
-            foldableSeqs.set(seq, {
-              seq,
-              surfaceIndex: session.surface.nodes.indexOf(seq),
-              tier: 'superseded',
-              stepAge: 0,
-              tokens: estTokens,
-              heuristicTokens: estTokens,
-              eventType: ev.type,
-              reason: 'archived in manual/overflow span',
-              protected: false,
-            })
-          }
-        }
-      }
-    }
-
-    for (const seq of foldableSeqs.keys()) {
-      // oxlint-disable-next-line typescript/no-deprecated
-      const ev = session.eventAt(seq)
-      if (ev?.type === 'tool/result') {
-        compactedToolCallIds.add(String(ev.data.message.toolCallId))
-      }
-    }
-
-    const archivedLines: string[] = []
-    const preservedLines: string[] = []
+    const checkpointLines: string[] = []
 
     for (const seq of prepared.shadowedSeqs) {
       // oxlint-disable-next-line typescript/no-deprecated
@@ -885,26 +827,19 @@ export class AciCompactionEngine extends CompactionEngine {
           ? `${foldable.eventType}:${foldable.toolName}${foldable.targetKey ? ` (${foldable.targetKey})` : ''}`
           : foldable.eventType
         const excerpt = singleLineExcerpt(record.content, 96)
-        archivedLines.push(
+        checkpointLines.push(
           `- [${label} | ${foldable.tier}] ${excerpt} [ACI-REF ${refUri} | seq ${seq} | call aci_expand to view]`,
         )
       } else {
-        const preserved = formatPreservedEvent(session, ev, compactedToolCallIds)
+        const preserved = formatPreservedEvent(session, ev)
         if (preserved.length > 0) {
-          preservedLines.push(preserved)
+          checkpointLines.push(preserved)
         }
       }
     }
 
-    const sections: string[] = ['## ACI Lossless Compaction Checkpoint']
-    if (archivedLines.length > 0) {
-      sections.push('### Reversible Archived Artifacts', ...archivedLines)
-    }
-    if (preservedLines.length > 0) {
-      sections.push('### Preserved Span Context', ...preservedLines)
-    }
-
-    const checkpointBody = sections.join('\n')
+    const checkpointBody = ['## ACI Reversible Tool History', ...checkpointLines].join('\n')
+      .replace(/<\/?compacted-summary>/gi, tag => tag.replace('<', '&lt;').replace('>', '&gt;'))
     const rawSummaryBlocks: ContentBlock[] = [{ type: 'text', text: checkpointBody }]
     const framedBlocks: ContentBlock[] = [
       { type: 'text', text: `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}` },
@@ -923,13 +858,10 @@ export class AciCompactionEngine extends CompactionEngine {
     session: Session,
     start: SessionSeq,
     end: SessionSeq,
-    agent: CompactionAgentContext,
     options: {
       readonly owner: 'current-turn' | null
       readonly stability: 'whole-surface' | 'selected-span'
       readonly candidates: readonly CompactionCandidate[]
-      readonly onlySuperseded: boolean
-      readonly allowUnclassifiedArchive: boolean
       readonly verdictUsage?: TokenUsage
       readonly sourceCommandId?: CommandId
       readonly flush?: () => Promise<void>
@@ -938,6 +870,19 @@ export class AciCompactionEngine extends CompactionEngine {
   ): Promise<CompactionResult> {
     if (options.owner === null) signal?.throwIfAborted()
     const selection = validateSurfaceRegion(session, start, end)
+    const runtime = this.getRuntime()
+    const measurement = this.ctx.tokenMeter.measure(session)
+    const state = runtime.state.getOrCreate(session.id)
+    const shields = protectedAciSurfaceSeqs(
+      session, measurement, state, runtime.config,
+      classifyCandidates(session, measurement, state, runtime.config),
+    )
+    for (const seq of selection.shadowedSeqs) {
+      const event = session.eventAt(seq)
+      if (shields.has(seq) || event === undefined || isAciSurfaceBarrier(session, event)) {
+        throw new Error(`ACI span would replace protected context at seq ${seq}`)
+      }
+    }
     const entryState = inspectCompactionEntryState(session)
     assertCompactionInactive(
       entryState.unmatchedCompactionStart,
@@ -985,8 +930,6 @@ export class AciCompactionEngine extends CompactionEngine {
         session,
         prepared,
         options.candidates,
-        options.onlySuperseded,
-        options.allowUnclassifiedArchive,
       )
 
       signal?.throwIfAborted()
@@ -1004,9 +947,9 @@ export class AciCompactionEngine extends CompactionEngine {
         )
       }
 
-      const route = resolveSessionRoute(agent)
-      const summaryProvider = this.resolvedConfig.summarizationProvider || route?.provider || 'aci-deterministic'
-      const summaryModel = this.resolvedConfig.summarizationModel || route?.model || 'aci-dto-checkpoint'
+      // The checkpoint is built locally, regardless of whether a separate verdict ran.
+      const summaryProvider = 'aci-deterministic'
+      const summaryModel = 'aci-tool-history'
 
       // CRITICAL ADJACENCY INVARIANT: `compaction/summary` -> `user/message` (replace) -> `compaction/end`
       // with zero async yields or intermediate events!
@@ -1152,19 +1095,20 @@ export class AciCompactionEngine extends CompactionEngine {
     const runtime = this.getRuntime()
     const measurement = this.ctx.tokenMeter.measure(agent.session)
     const govState = runtime.state.getOrCreate(agent.session.id)
-    const candidates = classifyCandidates(agent.session, measurement, govState, runtime.config)
+    const classified = classifyCandidates(agent.session, measurement, govState, runtime.config)
+    const candidates = [
+      ...buildEmergencyCandidates(agent.session, measurement, govState, runtime.config, true),
+      ...classified,
+    ]
 
     return this._executeTransaction(
       agent.session,
       start,
       end,
-      agent,
       {
         owner: 'current-turn',
         stability: 'whole-surface',
         candidates,
-        onlySuperseded: false,
-        allowUnclassifiedArchive: true,
       },
       signal,
     )

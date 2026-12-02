@@ -1,7 +1,7 @@
 import { Service } from "@deepseek-ai/cordis";
 import z from "@deepseek-ai/schemastery";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session";
-import { a as planOptimalSuffixCut, c as ReversibleContextStore, d as ACI_CONFIG_DEFAULTS, i as classifyCandidates, l as computeSha256Hex, n as AciToolResultPruner, o as SessionStateManager, r as evaluateSemanticVerdict, s as registerSessionLifecycleHooks, t as AciCompactionEngine, u as resolveAciConfig } from "./compaction-engine-Dq2we-wi.js";
+import { a as ReversibleContextStore, c as ACI_CONFIG_DEFAULTS, d as planOptimalSuffixCut, i as registerSessionLifecycleHooks, l as evaluateSemanticVerdict, n as AciToolResultPruner, o as computeSha256Hex, r as SessionStateManager, s as resolveAciConfig, t as AciCompactionEngine, u as classifyCandidates } from "./compaction-engine-D3aQkyT4.js";
 import { ACI_PRESET_IDS, CODE_ACI_PRESET_META, STANDARD_ACI_PRESET_META, isAciPresetId, selectAciPreset, selectAciPresetAsync } from "./presets.js";
 import * as dshTools from "@deepseek-ai/dsh-tools";
 // src/summarizer.ts
@@ -340,7 +340,6 @@ const TERMINAL_TOOLS = /* @__PURE__ */ new Set([
 	"terminal",
 	"run_command"
 ]);
-const ERROR_REQUERY_RISK = .65;
 const NORMAL_REQUERY_RISK = .25;
 const BASELINE_WINDOW_FRACTION = .08;
 function canonicalJsonStringify(value) {
@@ -448,13 +447,22 @@ function createPostExecuteListener(ctx, getRuntime) {
 	return async function aciPostExecuteListener(exec, result, next) {
 		const decision = await next();
 		try {
-			if (decision.kind === "block") return decision;
+			if (decision.kind === "block" || decision.content !== void 0) return decision;
 			if (SKIPPED_ACI_TOOLS.has(exec.name)) return decision;
 			const runtime = getRuntime();
+			const agentCtx = exec.agent?.ctx;
+			const preset = agentCtx === void 0 ? void 0 : ctx.get("agentPresets")?.composedPreset(agentCtx);
+			if (runtime.config.mode === "auto") {
+				if (preset !== void 0 && !isAciPresetId(preset)) return decision;
+				if (preset === void 0) {
+					const engine = agentCtx?.get("compaction") ?? ctx.get("compaction");
+					if (engine !== void 0 && !(engine instanceof AciCompactionEngine)) return decision;
+				}
+			}
 			const session = exec.agent?.session;
 			const sessionId = session?.id ?? exec.agent?.id ?? SessionId("aci-default-session");
 			const govState = runtime.state.getOrCreate(sessionId);
-			const activeBlocks = decision.kind === "accept" && decision.content !== void 0 ? decision.content : result.content;
+			const activeBlocks = result.content;
 			if (activeBlocks.length === 0 || activeBlocks.some((block) => block.type !== "text")) return decision;
 			const rawText = activeBlocks.map((block) => block.type === "text" ? block.text : "").join("\n");
 			const toolRole = classifyToolRole(exec.name);
@@ -546,6 +554,7 @@ function createPostExecuteListener(ctx, getRuntime) {
 					timestamp: Date.now()
 				});
 			}
+			if (isErrorOrNonZeroExit || /\[ACI-REF artifact:\/\//.test(rawText)) return decision;
 			const estHorizon = runtime.state.estimateHorizon(sessionId);
 			let pressureTokens = 0;
 			const tokenMeter = ctx.get("tokenMeter");
@@ -570,7 +579,7 @@ function createPostExecuteListener(ctx, getRuntime) {
 			});
 			const summaryTokens = estimateTextTokens(summaryText);
 			const deltaTokens = Math.max(0, origTokens - summaryTokens);
-			const requeryRisk = isErrorOrNonZeroExit ? ERROR_REQUERY_RISK : NORMAL_REQUERY_RISK;
+			const requeryRisk = NORMAL_REQUERY_RISK;
 			const baselineTokens = Math.max(pressureTokens, Math.floor(contextWindow * BASELINE_WINDOW_FRACTION));
 			if (deltaTokens > 0 && estHorizon * deltaTokens > requeryRisk * baselineTokens) {
 				const artifactKind = toolRole === "terminal" || callMeta.command !== void 0 ? "command-output" : callMeta.filePath !== void 0 ? "file-read" : "tool-result";

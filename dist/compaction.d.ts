@@ -15,7 +15,7 @@
  */
 import { Context } from "@deepseek-ai/cordis";
 import z from "@deepseek-ai/schemastery";
-import { i as AciConfig, n as AciToolResultPruner, t as AciCompactionEngine } from "./compaction-engine-BJB99vBq.js";
+import { i as AciConfig, n as AciToolResultPruner, t as AciCompactionEngine } from "./compaction-engine-DSK0Bw2z.js";
 export declare const name = "dsh-plugin-aci:compaction";
 /**
  * Cordis 4.1.0 required service dependencies for the isolated compaction group.

@@ -22,3 +22,21 @@ After building the package, install a compatible DSH CLI and `pnpm`, install `@d
 - `DSH_VERSION` to the installed DSH version.
 
 Then run `npm run test:dsh-runtime`. The script expects the `dsh` and `pnpm` executables on `PATH` and an ACI-enabled `headless` profile in `DSH_HOME`.
+
+
+## Compaction interoperability coverage
+
+Headless creates a Host agent, not an agent scoped to the configured default preset.
+The scripted test runs the exact installed tarball both with the ACI Host
+engine and with the native engine re-enabled by a late overlay. The native arm
+must retain its read text without ACI handles; the ACI arm must admit, deduplicate,
+and restore a text artifact. Unit tests cover the persisted replacement seam,
+including an earlier checkpoint and an independent user instruction.
+
+The maintenance PR also has a bounded two-arm live fixture using deepseek-flash
+(at most five Messages requests and 768 output tokens per request in each arm).
+It is disabled on all other refs and when the repository's DEEPSEEK_API_KEY
+is absent. Only synthetic input is sent. Its artifact records outcome and
+numeric final message_delta.usage fields; missing cache fields are null, never
+estimated. This is a functional acceptance fixture, not a benchmark of forced
+compaction quality or aggregate KV-cache savings.

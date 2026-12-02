@@ -6,6 +6,12 @@ Native Cordis context-governance, KV-cache-preserving dynamic-programming (`k*`)
 
 ---
 
+## DSH compaction compatibility
+
+In the default `auto` mode, native presets (e.g. `standard` and `ptc`) retain their own compaction pipeline and ACI does not rewrite their tool results. Select `standard-aci` or `code-aci` to use ACI compaction; non-preset Headless/CLI profiles use the ACI host engine via the installed bundle. The Headless launcher does not mount a preset for its one-shot agent; for a native control, restore the Host `compaction-basic` and `tool-result-pruner` rows in a later overlay. Merely changing the default preset does not create a Headless control arm. An explicit `governance` configuration is an opt-in to admission alongside another compaction engine; keep that engine enabled in your own overlay. There must be only one surface-replacement engine per agent.
+
+ACI checkpoints now replace only a balanced span of eligible text tool history. User messages (including existing DSH checkpoints), system/developer messages, errors, opaque content, and protected working context are boundaries. If no safe span exists ACI does not fabricate a summary of instructions or claim a successful overflow recovery. Previously compacted sessions are not repaired retroactively; resume from an intact session or restore the original history when available.
+
 ## English Documentation
 
 ### Why `dsh-plugin-aci`?
@@ -65,7 +71,7 @@ DeepSeek Harness uses two distinct Cordis composition topologies:
 - **Web / Desktop (`@deepseek-ai/dsh-web-app`)**: Host-plane compaction is disabled; instead, built-in `standard` and `ptc` Agent Presets encapsulate `compaction-basic` inside an **isolated `cordis:group` realm** (`isolate: { compaction: true, toolResultPruner: true }`), masking any Host-plane `CompactionEngine`.
 
 #### How `dsh-plugin-aci` Solves Both Planes Cleanly
-1. **Immediate Global Governance Across ALL Presets**: Upon `dsh plugin --profile web add dsh-plugin-aci`, Host-plane `aci-governance` (`dsh-plugin-aci`) activates **immediately** across every preset (`standard`, `ptc`, `standard-aci`, `code-aci`)—providing `ctx.aci`, the `tools/post-execute` admission & deduplication gate, `aci_expand`, `aci_status`, and the static `systemPrompt.section`.
+1. **Host wiring**: Installation registers the shared store and recall tools. In default `auto` mode only ACI-owned sessions get admission folding and deduplication. Native presets and explicitly restored native Host services keep their own tool-result surface.
 2. **Isolated ACI Agent Presets (`standard-aci` & `code-aci`)**: `cordis.patch.yml` registers two presets into `ctx.agentPresets` with zero leaked host services (`leakedServices === []`):
    - **`Standard (ACI)` (`standard-aci`)** — Native tool calling + isolated `dsh-plugin-aci/compaction`.
    - **`Code / PTC (ACI)` (`code-aci`)** — Programmatic Tool Calling (`run_code`) + isolated `dsh-plugin-aci/compaction`.
@@ -326,7 +332,7 @@ DeepSeek Harness 在不同运行形态下采用双平面编排架构：
 - **Web / Desktop 模式（`@deepseek-ai/dsh-web-app`）**：内置的 `standard` 与 `ptc` 预设将 `compaction-basic` 封装在独立的 `cordis:group` 隔离域（`isolate: { compaction: true, toolResultPruner: true }`）内部，会屏蔽 Host 主平面的 `CompactionEngine`。
 
 #### `dsh-plugin-aci` 的双平面融合方案
-1. **全局治理层即装即生效（全预设通用）**：安装插件后，Host 平面的 `aci-governance`（`dsh-plugin-aci`）**立即对所有预设（含内置 `standard` / `ptc`）全局生效**，自动启用 `tools/post-execute` 在线去重与准入折叠、`ReversibleContextStore`、`aci_expand`、`aci_status` 以及静态系统提示词。
+1. **全局治理层即装即生效（全预设通用）**：安装插件后，Host 平面的 `aci-governance`（`dsh-plugin-aci`）注册全局工具；默认 `auto` 模式不改写内置 `standard` / `ptc` 的工具结果。ACI 预设与无预设 Host 引擎启用 `tools/post-execute` 在线去重与准入折叠、`ReversibleContextStore`、`aci_expand`、`aci_status` 以及静态系统提示词。
 2. **专属隔离压缩预设（`standard-aci` 与 `code-aci`）**：`cordis.patch.yml` 自动向 `ctx.agentPresets` 注册两个零宿主服务泄漏（`leakedServices === []`）的增强预设，在其隔离 `compaction` 组内挂载 `dsh-plugin-aci/compaction`：
    - **`Standard (ACI)`（`standard-aci`）**：标准原生工具调用模式 + ACI 缓存感知 DP 压缩引擎。
    - **`Code / PTC (ACI)`（`code-aci`）**：编程式工具调用（`run_code`）模式 + ACI 缓存感知 DP 压缩引擎。
